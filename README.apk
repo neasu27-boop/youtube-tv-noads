@@ -1,0 +1,218 @@
+# youtube-tv-noads
+mkdir -p .github/workflows app/src/main/java/com/custom/youtubetv
+
+cat << 'EOF' > .github/workflows/build.yml
+name: Build Android TV APK
+on: [push]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v3
+        with:
+          gradle-version: '8.4'
+      - name: Build Debug APK
+        run: gradle assembleDebug
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: YouTube-NoAds-TV
+          path: app/build/outputs/apk/debug/app-debug.apk
+EOF
+
+cat << 'EOF' > settings.gradle
+pluginManagement {
+    repositories {
+        google()
+        mavenCentral()
+        gradlePluginPortal()
+    }
+}
+dependencyResolutionManagement {
+    repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+    repositories {
+        google()
+        mavenCentral()
+    }
+}
+rootProject.name = "YouTubeNoAdsTV"
+include ':app'
+EOF
+
+cat << 'EOF' > build.gradle
+plugins {
+    id 'com.android.application' version '8.2.0' apply false
+    id 'org.jetbrains.kotlin.android' version '1.9.20' apply false
+}
+EOF
+
+cat << 'EOF' > app/build.gradle
+plugins {
+    id 'com.android.application'
+    id 'org.jetbrains.kotlin.android'
+}
+
+android {
+    namespace 'com.custom.youtubetv'
+    compileSdk 34
+
+    defaultConfig {
+        applicationId "com.custom.youtubetv"
+        minSdk 21
+        targetSdk 34
+        versionCode 1
+        versionName "1.0"
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+        }
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    kotlinOptions {
+        jvmTarget = '17'
+    }
+}
+
+dependencies {
+    implementation 'androidx.core:core-ktx:1.12.0'
+}
+EOF
+
+cat << 'EOF' > app/src/main/AndroidManifest.xml
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://android.com">
+
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-feature android:name="android.software.leanback" android:required="false" />
+    <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
+
+    <application
+        android:allowBackup="true"
+        android:label="YouTube Pro"
+        android:theme="@android:style/Theme.NoTitleBar.Fullscreen"
+        android:usesCleartextTraffic="true">
+
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:screenOrientation="landscape">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+                <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>
+EOF
+
+cat << 'EOF' > app/src/main/java/com/custom/youtubetv/MainActivity.kt
+package com.custom.youtubetv
+
+import android.annotation.SuppressLint
+import android.app.Activity
+import android.os.Bundle
+import android.view.KeyEvent
+import android.webkit.*
+
+class MainActivity : Activity() {
+    private lateinit var webView: WebView
+
+    private val adHosts = listOf(
+        "doubleclick.net", "googleadservices.com", "googlesyndication.com",
+        "googleads.g.doubleclick.net", "https://googlesyndication.com"
+    )
+
+    @SuppressLint("SetJavaScriptEnabled")
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+
+        webView = WebView(this)
+        setContentView(webView)
+
+        webView.settings.apply {
+            javaScriptEnabled = true
+            domStorageEnabled = true
+            mediaPlaybackRequiresUserGesture = false
+            userAgentString = "Mozilla/5.0 (SMART-TV; Linux; Tizen 6.0) AppleWebKit/537.36 (KHTML, like Gecko) SamsungBrowser/4.0 Chrome/76.0.3809.146 TV Safari/537.36"
+        }
+
+        webView.webViewClient = object : WebViewClient() {
+            override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
+                val url = request?.url?.toString() ?: ""
+                if (adHosts.any { url.contains(it) }) {
+                    return WebResourceResponse("text/plain", "utf-8", null)
+                }
+                return super.shouldInterceptRequest(view, request)
+            }
+
+            override fun onPageFinished(view: WebView?, url: String?) {
+                super.onPageFinished(view, url)
+                injectAdBlocker()
+            }
+        }
+
+        webView.loadUrl("https://youtube.com")
+    }
+
+    private fun injectAdBlocker() {
+        val js = """
+            (function() {
+                if (window.adBlockerInstalled) return;
+                window.adBlockerInstalled = true;
+
+                const style = document.createElement('style');
+                style.innerHTML = `
+                    ytd-ad-slot-renderer, .ytp-ad-module, .ad-showing .ytp-ad-player-overlay,
+                    ytlr-guide-entry-renderer[aria-label*="Shorts"], [data-item-type="shorts"] {
+                        display: none !important;
+                    }
+                `;
+                document.head.appendChild(style);
+
+                setInterval(() => {
+                    const adShowing = document.querySelector('.ad-showing');
+                    const video = document.querySelector('video');
+                    if (adShowing && video) {
+                        video.muted = true;
+                        if (isFinite(video.duration) && video.duration > 0) {
+                            video.currentTime = video.duration - 0.1;
+                        }
+                        const skipBtn = document.querySelector('.ytp-ad-skip-button, .ytp-ad-skip-button-modern, .ytp-skip-ad-button');
+                        if (skipBtn) skipBtn.click();
+                    }
+
+                    const confirmBtn = document.querySelector('yt-confirm-dialog-renderer #confirm-button, ytlr-confirm-dialog-renderer [role="button"]');
+                    if (confirmBtn && confirmBtn.offsetParent !== null) {
+                        confirmBtn.click();
+                    }
+                }, 250);
+            })();
+        """.trimIndent()
+        webView.evaluateJavascript(js, null)
+    }
+
+    override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
+        if (keyCode == KeyEvent.KEYCODE_BACK && webView.canGoBack()) {
+            webView.goBack()
+            return true
+        }
+        return super.onKeyDown(keyCode, event)
+    }
+}
+EOF
